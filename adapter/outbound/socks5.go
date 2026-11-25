@@ -167,7 +167,11 @@ func (ss *Socks5) clientHandshakeContext(ctx context.Context, c net.Conn, addr s
 		done := N.SetupContextForConn(ctx, c)
 		defer done(&err)
 	}
-	return socks5.ClientHandshake(c, addr, command, user)
+	reply, err := socks5.ClientHandshake(c, addr, command, user)
+	if err == socks5.ErrAuth || err == socks5.ErrCredentialsRejected || err == socks5.ErrNoAcceptableAuth {
+		err = &proxyAuthRejection{source: ss.Base, err: err}
+	}
+	return reply, err
 }
 
 func NewSocks5(option Socks5Option) (*Socks5, error) {

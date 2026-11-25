@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/metacubex/mihomo/common/utils"
-	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/log"
 )
 
@@ -67,7 +66,7 @@ func (gb *GroupBase) StartHealthCheck() {
 		}
 		go func() {
 			defer hc.running.Store(false)
-			_, _ = gb.urlTest(ctx, hc.url, hc.expectedStatus, true)
+			_, _ = gb.urlTest(ctx, hc.url, hc.expectedStatus, hc.interval)
 		}()
 	}
 	start(true)
@@ -89,9 +88,4 @@ func (gb *GroupBase) StopHealthCheck() {
 	if hc := gb.groupHealthCheck; hc != nil && hc.cancel != nil {
 		hc.cancel()
 	}
-}
-
-func shouldSkipAutomaticURLTest(proxy C.Proxy, sample float64) bool {
-	stats, ok := proxy.(interface{ AutomaticURLTestSkipProbability() float64 })
-	return ok && sample < stats.AutomaticURLTestSkipProbability()
 }

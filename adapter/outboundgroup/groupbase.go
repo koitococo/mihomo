@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/metacubex/mihomo/adapter"
 	"github.com/metacubex/mihomo/adapter/outbound"
 	"github.com/metacubex/mihomo/common/atomic"
 	"github.com/metacubex/mihomo/common/contextutils"
@@ -17,7 +18,6 @@ import (
 	"github.com/metacubex/mihomo/log"
 
 	"github.com/dlclark/regexp2"
-	"github.com/metacubex/randv2"
 	"golang.org/x/exp/slices"
 )
 
@@ -246,10 +246,10 @@ func (gb *GroupBase) GetProxies(touch bool) []C.Proxy {
 }
 
 func (gb *GroupBase) URLTest(ctx context.Context, url string, expectedStatus utils.IntRanges[uint16]) (map[string]uint16, error) {
-	return gb.urlTest(ctx, url, expectedStatus, false)
+	return gb.urlTest(ctx, url, expectedStatus, 0)
 }
 
-func (gb *GroupBase) urlTest(ctx context.Context, url string, expectedStatus utils.IntRanges[uint16], automatic bool) (map[string]uint16, error) {
+func (gb *GroupBase) urlTest(ctx context.Context, url string, expectedStatus utils.IntRanges[uint16], automaticInterval time.Duration) (map[string]uint16, error) {
 	var wg sync.WaitGroup
 	var lock sync.Mutex
 	mp := map[string]uint16{}
@@ -277,16 +277,21 @@ func (gb *GroupBase) urlTest(ctx context.Context, url string, expectedStatus uti
 		go func() {
 			defer wg.Done()
 			for proxy := range jobs {
-				if automatic && shouldSkipAutomaticURLTest(proxy, randv2.Float64()) {
+				proxyCtx, proxyCancel := context.WithTimeout(baseCtx, timeout)
+				var delay uint16
+				var err error
+				var wasSkipped bool
+				if automaticInterval > 0 {
+					delay, wasSkipped, err = adapter.AutomaticURLTest(proxyCtx, proxy, url, expectedStatus, automaticInterval)
+				} else {
+					delay, err = proxy.URLTest(proxyCtx, url, expectedStatus)
+				}
+				proxyCancel()
+				if wasSkipped {
 					lock.Lock()
 					skipped++
 					lock.Unlock()
-					continue
-				}
-				proxyCtx, proxyCancel := context.WithTimeout(baseCtx, timeout)
-				delay, err := proxy.URLTest(proxyCtx, url, expectedStatus)
-				proxyCancel()
-				if err == nil {
+				} else if err == nil {
 					lock.Lock()
 					mp[proxy.Name()] = delay
 					lock.Unlock()

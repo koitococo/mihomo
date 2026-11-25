@@ -25,9 +25,7 @@ const (
 	dualStackFallbackTimeout = 300 * time.Millisecond
 )
 
-var (
-	tcpConcurrent = atomic.NewBool(false)
-)
+var tcpConcurrent = atomic.NewBool(false)
 
 func SetTcpConcurrent(concurrent bool) {
 	tcpConcurrent.Store(concurrent)
@@ -50,6 +48,7 @@ func DialContext(ctx context.Context, network, address string, options ...Option
 		network = fmt.Sprintf("%s%d", network, opt.network)
 	}
 
+	opt.endpoint = address
 	ips, port, err := parseAddr(ctx, network, address, opt.resolver)
 	if err != nil {
 		return nil, err
@@ -188,7 +187,11 @@ func dialContext(ctx context.Context, network string, destination netip.Addr, po
 		}
 	}
 
-	return dialer.DialContext(ctx, network, address)
+	conn, err := dialer.DialContext(ctx, network, address)
+	if strings.HasPrefix(network, "tcp") && isSocketConnectFailure(err, address) {
+		err = &endpointFailure{err: err, address: opt.endpoint}
+	}
+	return conn, err
 }
 
 func ICMPControl(destination netip.Addr) func(network, address string, conn syscall.RawConn) error {
@@ -397,6 +400,9 @@ func parseAddr(ctx context.Context, network, address string, preferResolver reso
 		ips, err = resolver.LookupIPWithResolver(ctx, host, preferResolver)
 	}
 	if err != nil {
+		if err == resolver.ErrNameError {
+			err = &endpointFailure{err: err, address: address}
+		}
 		return nil, "-1", fmt.Errorf("dns resolve failed: %w", err)
 	}
 	for i, ip := range ips {

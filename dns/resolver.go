@@ -75,15 +75,14 @@ func (r *Resolver) LookupIPPrimaryIPv4(ctx context.Context, host string) (ips []
 }
 
 func (r *Resolver) LookupIP(ctx context.Context, host string) (ips []netip.Addr, err error) {
-	ch := make(chan []netip.Addr, 1)
+	type lookupResult struct {
+		ips []netip.Addr
+		err error
+	}
+	ch := make(chan lookupResult, 1)
 	go func() {
-		defer close(ch)
-		ip, err := r.lookupIP(ctx, host, D.TypeAAAA)
-		if err != nil {
-			return
-		}
-
-		ch <- ip
+		ips, err := r.lookupIP(ctx, host, D.TypeAAAA)
+		ch <- lookupResult{ips: ips, err: err}
 	}()
 
 	ips, err = r.lookupIP(ctx, host, D.TypeA)
@@ -95,11 +94,14 @@ func (r *Resolver) LookupIP(ctx context.Context, host string) (ips []netip.Addr,
 	}
 	defer waitIPv6.Stop()
 	select {
-	case ipv6s, open := <-ch:
-		if !open && err != nil {
+	case ipv6 := <-ch:
+		if ipv6.err != nil && err != nil {
+			if errors.Is(err, resolver.ErrNameError) && errors.Is(ipv6.err, resolver.ErrNameError) {
+				return nil, resolver.ErrNameError
+			}
 			return nil, resolver.ErrIPNotFound
 		}
-		ips = append(ips, ipv6s...)
+		ips = append(ips, ipv6.ips...)
 	case <-waitIPv6.C:
 		// wait ipv6 result
 	}
@@ -367,6 +369,9 @@ func (r *Resolver) lookupIP(ctx context.Context, host string, dnsType uint16) (i
 	ips = msgToIP(msg)
 	ipLength := len(ips)
 	if ipLength == 0 {
+		if msg.Rcode == D.RcodeNameError {
+			return []netip.Addr{}, resolver.ErrNameError
+		}
 		return []netip.Addr{}, resolver.ErrIPNotFound
 	}
 

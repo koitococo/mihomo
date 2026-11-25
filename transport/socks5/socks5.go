@@ -100,6 +100,12 @@ const (
 // Auth errors used to return a specific "Auth failed" error
 var ErrAuth = errors.New("auth failed")
 
+// ErrCredentialsRejected is a negative username/password subnegotiation response.
+var ErrCredentialsRejected = errors.New("rejected username/password")
+
+// ErrNoAcceptableAuth is the server's explicit refusal of every offered method.
+var ErrNoAcceptableAuth = errors.New("SOCKS need auth")
+
 type User struct {
 	Username string
 	Password string
@@ -255,9 +261,15 @@ func ClientHandshake(rw io.ReadWriter, addr Addr, command Command, user *User) (
 		}
 
 		if buf[1] != 0 {
+			if buf[0] == 1 {
+				return nil, ErrCredentialsRejected
+			}
 			return nil, errors.New("rejected username/password")
 		}
 	} else if buf[1] != 0 {
+		if buf[1] == 0xff {
+			return nil, ErrNoAcceptableAuth
+		}
 		return nil, errors.New("SOCKS need auth")
 	}
 
