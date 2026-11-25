@@ -39,7 +39,9 @@ var (
 )
 
 var (
-	ErrIPNotFound   = errors.New("couldn't find ip")
+	ErrIPNotFound = errors.New("couldn't find ip")
+	// ErrNameError identifies an explicit DNS NXDOMAIN, not an empty answer.
+	ErrNameError    = fmt.Errorf("%w", ErrIPNotFound)
 	ErrIPVersion    = errors.New("ip version error")
 	ErrIPv6Disabled = errors.New("ipv6 disabled")
 )

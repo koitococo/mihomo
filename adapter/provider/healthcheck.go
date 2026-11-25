@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/metacubex/mihomo/adapter"
 	"github.com/metacubex/mihomo/common/atomic"
 	"github.com/metacubex/mihomo/common/singledo"
 	"github.com/metacubex/mihomo/common/utils"
@@ -13,7 +14,6 @@ import (
 	"github.com/metacubex/mihomo/log"
 
 	"github.com/dlclark/regexp2"
-	"github.com/metacubex/randv2"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -196,13 +196,16 @@ func (hc *HealthCheck) executeWithMode(b *errgroup.Group, url, uid string, optio
 
 		p := proxy
 		b.Go(func() error {
-			if automatic && shouldSkipAutomaticURLTest(p, randv2.Float64()) {
-				return nil
-			}
 			ctx, cancel := context.WithTimeout(hc.ctx, hc.timeout)
 			defer cancel()
 			log.Debugln("Health Checking, proxy: %s, url: %s, id: {%s}", p.Name(), url, uid)
-			_, _ = p.URLTest(ctx, url, expectedStatus)
+			if automatic {
+				if _, skipped, _ := adapter.AutomaticURLTest(ctx, p, url, expectedStatus, hc.interval); skipped {
+					return nil
+				}
+			} else {
+				_, _ = p.URLTest(ctx, url, expectedStatus)
+			}
 			log.Debugln("Health Checked, proxy: %s, url: %s, alive: %t, delay: %d ms uid: {%s}", p.Name(), url, p.AliveForTestUrl(url), p.LastDelayForTestUrl(url), uid)
 			return nil
 		})
@@ -236,9 +239,4 @@ func NewHealthCheck(proxies []C.Proxy, url string, timeout uint, interval uint, 
 		singleDo:          singledo.NewSingle[struct{}](time.Second),
 		automaticSingleDo: singledo.NewSingle[struct{}](time.Second),
 	}
-}
-
-func shouldSkipAutomaticURLTest(proxy C.Proxy, sample float64) bool {
-	stats, ok := proxy.(interface{ AutomaticURLTestSkipProbability() float64 })
-	return ok && sample < stats.AutomaticURLTestSkipProbability()
 }

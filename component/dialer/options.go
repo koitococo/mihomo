@@ -32,6 +32,7 @@ func (f NetDialerFunc) DialContext(ctx context.Context, network, address string)
 
 type option struct {
 	interfaceName string
+	endpoint      string
 	fallbackBind  bool
 	addrReuse     bool
 	routingMark   int

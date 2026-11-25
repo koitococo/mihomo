@@ -3,17 +3,20 @@ package adapter
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/metacubex/mihomo/adapter/outbound"
 	"github.com/metacubex/mihomo/common/atomic"
 	"github.com/metacubex/mihomo/common/queue"
 	"github.com/metacubex/mihomo/common/utils"
 	"github.com/metacubex/mihomo/common/xsync"
 	"github.com/metacubex/mihomo/component/ca"
+	"github.com/metacubex/mihomo/component/dialer"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/log"
 
@@ -33,10 +36,10 @@ type internalProxyState struct {
 
 type Proxy struct {
 	C.ProxyAdapter
-	alive        atomic.Bool
-	history      *queue.Queue[C.DelayHistory]
-	extra        xsync.Map[string, *internalProxyState]
-	urlTestStats urlTestStatistics
+	alive         atomic.Bool
+	history       *queue.Queue[C.DelayHistory]
+	extra         xsync.Map[string, *internalProxyState]
+	healthBackoff urlTestBackoff
 }
 
 // Adapter implements C.Proxy
@@ -162,21 +165,34 @@ func (p *Proxy) MarshalJSON() ([]byte, error) {
 	return json.Marshal(mapping)
 }
 
-// AutomaticURLTestSkipProbability returns the skip probability for automatic checks only.
-func (p *Proxy) AutomaticURLTestSkipProbability() float64 {
-	return p.urlTestStats.skipProbability()
-}
-
 // URLTest get the delay for the specified URL
 // implements C.Proxy
 func (p *Proxy) URLTest(ctx context.Context, url string, expectedStatus utils.IntRanges[uint16]) (t uint16, err error) {
+	return p.urlTest(ctx, url, expectedStatus, urlTestProbe{})
+}
+
+func (p *Proxy) urlTest(ctx context.Context, url string, expectedStatus utils.IntRanges[uint16], probe urlTestProbe) (t uint16, err error) {
+	outcome := urlTestTargetFailure
 	var satisfied bool
 	var statusCode int
 
 	defer func() {
-		p.urlTestStats.record(err)
+		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+			p.healthBackoff.finish(url, expectedStatus, probe, urlTestCanceled, time.Now(), 0)
+			return
+		}
+		now := time.Now()
+		if satisfied {
+			outcome = urlTestSuccess
+		}
+		for _, event := range p.healthBackoff.finish(url, expectedStatus, probe, outcome, now, urlTestJitter(outcome, probe)) {
+			if event.state != "" {
+				log.Debugln("[URLTest] %s -> %s: %s backoff %s, reason=%s, failures=%d, next_probe_at=%s",
+					p.Name(), url, event.scope, event.state, outcome, event.failures, event.next.Format(time.RFC3339))
+			}
+		}
 		alive := err == nil
-		record := C.DelayHistory{Time: time.Now()}
+		record := C.DelayHistory{Time: now}
 		if alive {
 			record.Delay = t
 		}
@@ -222,23 +238,29 @@ func (p *Proxy) URLTest(ctx context.Context, url string, expectedStatus utils.In
 
 	addr, err := urlToMetadata(url)
 	if err != nil {
+		outcome = urlTestInvalidTarget
 		return
 	}
+	req, err := http.NewRequest(http.MethodHead, url, nil)
+	if err != nil {
+		outcome = urlTestInvalidTarget
+		return
+	}
+	req = req.WithContext(ctx)
 
 	start := time.Now()
 	instance, err := p.DialContext(ctx, &addr)
 	if err != nil {
+		if outbound.IsProxyAuthRejected(err, p.ProxyAdapter) {
+			outcome = urlTestAuthRejected
+		} else if dialer.IsEndpointFailure(err, p.Addr()) {
+			outcome = urlTestUpstreamFailure
+		}
 		return
 	}
 	defer func() {
 		_ = instance.Close()
 	}()
-
-	req, err := http.NewRequest(http.MethodHead, url, nil)
-	if err != nil {
-		return
-	}
-	req = req.WithContext(ctx)
 
 	tlsConfig, err := ca.GetTLSConfig(ca.Option{})
 	if err != nil {
@@ -268,7 +290,6 @@ func (p *Proxy) URLTest(ctx context.Context, url string, expectedStatus utils.In
 	defer client.CloseIdleConnections()
 
 	resp, err := client.Do(req)
-
 	if err != nil {
 		return
 	}
@@ -295,6 +316,9 @@ func (p *Proxy) URLTest(ctx context.Context, url string, expectedStatus utils.In
 	}
 
 	satisfied = resp != nil && (expectedStatus == nil || expectedStatus.Check(uint16(resp.StatusCode)))
+	if !satisfied {
+		outcome = urlTestStatusMismatch
+	}
 	t = uint16(time.Since(start) / time.Millisecond)
 	if t == 0 {
 		// a zero delay means a failed test to callers, so report a test
@@ -318,17 +342,21 @@ func urlToMetadata(rawURL string) (addr C.Metadata, err error) {
 		return
 	}
 
+	if u.Hostname() == "" {
+		return addr, fmt.Errorf("%s missing host", rawURL)
+	}
 	port := u.Port()
-	if port == "" {
-		switch u.Scheme {
-		case "https":
+	switch u.Scheme {
+	case "https":
+		if port == "" {
 			port = "443"
-		case "http":
-			port = "80"
-		default:
-			err = fmt.Errorf("%s scheme not Support", rawURL)
-			return
 		}
+	case "http":
+		if port == "" {
+			port = "80"
+		}
+	default:
+		return addr, fmt.Errorf("%s scheme not Support", rawURL)
 	}
 
 	err = addr.SetRemoteAddress(net.JoinHostPort(u.Hostname(), port))

@@ -118,13 +118,11 @@ func (h *Http) shakeHandContext(ctx context.Context, c net.Conn, br *bufio.Reade
 	HeaderString += "\r\n"
 
 	_, err = c.Write([]byte(HeaderString))
-
 	if err != nil {
 		return err
 	}
 
 	resp, err := http.ReadResponse(br, nil)
-
 	if err != nil {
 		return err
 	}
@@ -134,7 +132,7 @@ func (h *Http) shakeHandContext(ctx context.Context, c net.Conn, br *bufio.Reade
 	}
 
 	if resp.StatusCode == http.StatusProxyAuthRequired {
-		return errors.New("HTTP need auth")
+		return &proxyAuthRejection{source: h.Base, err: errors.New("HTTP need auth")}
 	}
 
 	if resp.StatusCode == http.StatusMethodNotAllowed {
