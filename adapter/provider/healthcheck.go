@@ -35,6 +35,7 @@ type HealthCheck struct {
 	mu                sync.Mutex
 	proxies           []C.Proxy
 	interval          time.Duration
+	concurrency       int
 	lazy              bool
 	expectedStatus    utils.IntRanges[uint16]
 	lastTouch         atomic.TypedValue[time.Time]
@@ -147,7 +148,9 @@ func (hc *HealthCheck) checkWithMode(automatic bool) {
 		id := utils.NewUUIDV4().String()
 		log.Debugln("Start New Health Checking {%s}", id)
 		b := new(errgroup.Group)
-		b.SetLimit(10)
+		if hc.concurrency > 0 {
+			b.SetLimit(hc.concurrency)
+		}
 
 		// execute default health check
 		option := &extraOption{filters: nil, expectedStatus: hc.expectedStatus}
@@ -216,7 +219,7 @@ func (hc *HealthCheck) close() {
 	hc.ctxCancel()
 }
 
-func NewHealthCheck(proxies []C.Proxy, url string, timeout uint, interval uint, lazy bool, expectedStatus utils.IntRanges[uint16]) *HealthCheck {
+func NewHealthCheck(proxies []C.Proxy, url string, timeout uint, interval uint, lazy bool, expectedStatus utils.IntRanges[uint16], concurrency int) *HealthCheck {
 	if url == "" {
 		expectedStatus = nil
 		interval = 0
@@ -234,6 +237,7 @@ func NewHealthCheck(proxies []C.Proxy, url string, timeout uint, interval uint, 
 		timeout:           time.Duration(timeout) * time.Millisecond,
 		extra:             map[string]*extraOption{},
 		interval:          time.Duration(interval) * time.Second,
+		concurrency:       concurrency,
 		lazy:              lazy,
 		expectedStatus:    expectedStatus,
 		singleDo:          singledo.NewSingle[struct{}](time.Second),

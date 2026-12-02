@@ -23,33 +23,35 @@ var (
 )
 
 type GroupCommonOption struct {
-	Name                string   `group:"name"`
-	Type                string   `group:"type"`
-	Proxies             []string `group:"proxies,omitempty"`
-	Use                 []string `group:"use,omitempty"`
-	URL                 string   `group:"url,omitempty"`
-	Interval            int      `group:"interval,omitempty"`
-	TestTimeout         int      `group:"timeout,omitempty"`
-	MaxFailedTimes      int      `group:"max-failed-times,omitempty"`
-	EmptyFallback       string   `group:"empty-fallback,omitempty"`
-	Lazy                bool     `group:"lazy,omitempty"`
-	DisableUDP          bool     `group:"disable-udp,omitempty"`
-	Filter              string   `group:"filter,omitempty"`
-	ExcludeFilter       string   `group:"exclude-filter,omitempty"`
-	ExcludeType         string   `group:"exclude-type,omitempty"`
-	ExpectedStatus      string   `group:"expected-status,omitempty"`
-	IncludeAll          bool     `group:"include-all,omitempty"`
-	IncludeAllProxies   bool     `group:"include-all-proxies,omitempty"`
-	IncludeAllProviders bool     `group:"include-all-providers,omitempty"`
-	Hidden              bool     `group:"hidden,omitempty"`
-	Icon                string   `group:"icon,omitempty"`
+	Name                   string   `group:"name"`
+	Type                   string   `group:"type"`
+	Proxies                []string `group:"proxies,omitempty"`
+	Use                    []string `group:"use,omitempty"`
+	URL                    string   `group:"url,omitempty"`
+	Interval               int      `group:"interval,omitempty"`
+	TestTimeout            int      `group:"timeout,omitempty"`
+	HealthCheckConcurrency *int     `group:"health-check-concurrency,omitempty"`
+	MaxFailedTimes         int      `group:"max-failed-times,omitempty"`
+	EmptyFallback          string   `group:"empty-fallback,omitempty"`
+	Lazy                   bool     `group:"lazy,omitempty"`
+	DisableUDP             bool     `group:"disable-udp,omitempty"`
+	Filter                 string   `group:"filter,omitempty"`
+	ExcludeFilter          string   `group:"exclude-filter,omitempty"`
+	ExcludeType            string   `group:"exclude-type,omitempty"`
+	ExpectedStatus         string   `group:"expected-status,omitempty"`
+	IncludeAll             bool     `group:"include-all,omitempty"`
+	IncludeAllProxies      bool     `group:"include-all-proxies,omitempty"`
+	IncludeAllProviders    bool     `group:"include-all-providers,omitempty"`
+	Hidden                 bool     `group:"hidden,omitempty"`
+	Icon                   string   `group:"icon,omitempty"`
 }
 
-func ParseProxyGroup(config map[string]any, proxyMap map[string]C.Proxy, providersMap map[string]P.ProxyProvider, AllProxies []string, AllProviders []string) (ProxyGroup, error) {
+func ParseProxyGroup(config map[string]any, proxyMap map[string]C.Proxy, providersMap map[string]P.ProxyProvider, AllProxies []string, AllProviders []string, defaultConcurrency int) (ProxyGroup, error) {
 	decoder := structure.NewDecoder(structure.Option{TagName: "group", WeaklyTypedInput: true})
 
 	groupOption := GroupCommonOption{
-		Lazy: true,
+		Lazy:                   true,
+		HealthCheckConcurrency: &defaultConcurrency,
 	}
 	if err := decoder.Decode(config, &groupOption); err != nil {
 		return nil, errFormat
@@ -70,6 +72,10 @@ func ParseProxyGroup(config map[string]any, proxyMap map[string]C.Proxy, provide
 	}
 
 	groupName := groupOption.Name
+	concurrency := *groupOption.HealthCheckConcurrency
+	if concurrency < 0 {
+		return nil, fmt.Errorf("%s: health-check-concurrency must be non-negative", groupName)
+	}
 
 	if groupOption.EmptyFallback == "" {
 		groupOption.EmptyFallback = "COMPATIBLE"
@@ -167,7 +173,7 @@ func ParseProxyGroup(config map[string]any, proxyMap map[string]C.Proxy, provide
 			groupOption.URL = C.DefaultTestURL
 		}
 
-		hc := provider.NewHealthCheck(ps, groupOption.URL, uint(groupOption.TestTimeout), 0, groupOption.Lazy, expectedStatus)
+		hc := provider.NewHealthCheck(ps, groupOption.URL, uint(groupOption.TestTimeout), 0, groupOption.Lazy, expectedStatus, concurrency)
 
 		pd, err := provider.NewCompatibleProvider(groupName, ps, hc)
 		if err != nil {

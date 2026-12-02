@@ -21,24 +21,23 @@ import (
 	"golang.org/x/exp/slices"
 )
 
-const urlTestWorkerCount = 10
-
 type GroupBase struct {
 	*outbound.Base
-	hidden            bool
-	icon              string
-	filterRegs        []*regexp2.Regexp
-	excludeFilterRegs []*regexp2.Regexp
-	excludeTypeArray  []string
-	providers         []P.ProxyProvider
-	failedTestMux     sync.Mutex
-	failedTimes       int
-	failedTime        time.Time
-	failedTesting     atomic.Bool
-	testTimeout       int
-	maxFailedTimes    int
-	emptyFallback     C.Proxy
-	groupHealthCheck  *groupHealthCheck
+	hidden                 bool
+	icon                   string
+	filterRegs             []*regexp2.Regexp
+	excludeFilterRegs      []*regexp2.Regexp
+	excludeTypeArray       []string
+	providers              []P.ProxyProvider
+	failedTestMux          sync.Mutex
+	failedTimes            int
+	failedTime             time.Time
+	failedTesting          atomic.Bool
+	testTimeout            int
+	healthCheckConcurrency *int
+	maxFailedTimes         int
+	emptyFallback          C.Proxy
+	groupHealthCheck       *groupHealthCheck
 
 	// for GetProxies
 	getProxiesMutex  sync.Mutex
@@ -47,17 +46,18 @@ type GroupBase struct {
 }
 
 type GroupBaseOption struct {
-	Name           string
-	Type           C.AdapterType
-	Hidden         bool
-	Icon           string
-	Filter         string
-	ExcludeFilter  string
-	ExcludeType    string
-	TestTimeout    int
-	MaxFailedTimes int
-	EmptyFallback  C.Proxy
-	Providers      []P.ProxyProvider
+	Name                   string
+	Type                   C.AdapterType
+	Hidden                 bool
+	Icon                   string
+	Filter                 string
+	ExcludeFilter          string
+	ExcludeType            string
+	TestTimeout            int
+	HealthCheckConcurrency *int
+	MaxFailedTimes         int
+	EmptyFallback          C.Proxy
+	Providers              []P.ProxyProvider
 }
 
 func NewGroupBase(opt GroupBaseOption) *GroupBase {
@@ -83,17 +83,18 @@ func NewGroupBase(opt GroupBaseOption) *GroupBase {
 	}
 
 	gb := &GroupBase{
-		Base:              outbound.NewBase(outbound.BaseOption{Name: opt.Name, Type: opt.Type}),
-		hidden:            opt.Hidden,
-		icon:              opt.Icon,
-		filterRegs:        filterRegs,
-		excludeFilterRegs: excludeFilterRegs,
-		excludeTypeArray:  excludeTypeArray,
-		providers:         opt.Providers,
-		failedTesting:     atomic.NewBool(false),
-		testTimeout:       opt.TestTimeout,
-		maxFailedTimes:    opt.MaxFailedTimes,
-		emptyFallback:     opt.EmptyFallback,
+		Base:                   outbound.NewBase(outbound.BaseOption{Name: opt.Name, Type: opt.Type}),
+		hidden:                 opt.Hidden,
+		icon:                   opt.Icon,
+		filterRegs:             filterRegs,
+		excludeFilterRegs:      excludeFilterRegs,
+		excludeTypeArray:       excludeTypeArray,
+		providers:              opt.Providers,
+		failedTesting:          atomic.NewBool(false),
+		testTimeout:            opt.TestTimeout,
+		healthCheckConcurrency: opt.HealthCheckConcurrency,
+		maxFailedTimes:         opt.MaxFailedTimes,
+		emptyFallback:          opt.EmptyFallback,
 	}
 
 	if gb.testTimeout == 0 {
@@ -268,9 +269,13 @@ func (gb *GroupBase) urlTest(ctx context.Context, url string, expectedStatus uti
 		baseCancel()
 	}()
 
-	workers := urlTestWorkerCount
-	if len(proxies) < workers {
-		workers = len(proxies)
+	concurrency := C.DefaultHealthCheckConcurrency
+	if gb.healthCheckConcurrency != nil {
+		concurrency = *gb.healthCheckConcurrency
+	}
+	workers := len(proxies)
+	if concurrency > 0 && concurrency < workers {
+		workers = concurrency
 	}
 	for i := 0; i < workers; i++ {
 		wg.Add(1)

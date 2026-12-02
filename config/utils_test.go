@@ -6,6 +6,45 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestHealthCheckConcurrencyConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		yaml string
+		want int
+	}{
+		{name: "omitted", yaml: "proxy-groups: []", want: 6},
+		{name: "explicit zero", yaml: "health-check-concurrency: 0", want: 0},
+		{name: "positive", yaml: "health-check-concurrency: 3", want: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := UnmarshalRawConfig([]byte(tc.yaml))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.HealthCheckConcurrency != tc.want {
+				t.Fatalf("health-check-concurrency = %d, want %d", cfg.HealthCheckConcurrency, tc.want)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		yaml string
+	}{
+		{name: "negative global", yaml: "health-check-concurrency: -1"},
+		{name: "negative group", yaml: "proxy-groups: [{name: group, type: select, proxies: [DIRECT], health-check-concurrency: -1}]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := UnmarshalRawConfig([]byte(tc.yaml))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = parseProxies(cfg)
+			assert.ErrorContains(t, err, "health-check-concurrency must be non-negative")
+		})
+	}
+}
+
 func TestValidateDialerProxies(t *testing.T) {
 	testCases := []struct {
 		testName string

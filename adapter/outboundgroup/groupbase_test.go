@@ -7,8 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/metacubex/mihomo/adapter"
+	"github.com/metacubex/mihomo/adapter/outbound"
 	"github.com/metacubex/mihomo/common/utils"
 	C "github.com/metacubex/mihomo/constant"
+	P "github.com/metacubex/mihomo/constant/provider"
 )
 
 type urlTestConcurrencyProxy struct {
@@ -40,56 +43,94 @@ func (p *urlTestConcurrencyProxy) URLTest(context.Context, string, utils.IntRang
 }
 
 func TestGroupBaseURLTestLimitsConcurrency(t *testing.T) {
-	const proxyCount = urlTestWorkerCount * 2
+	const proxyCount = 12
+	for _, tc := range []struct {
+		name       string
+		global     int
+		override   any
+		concurrent int
+		automatic  bool
+	}{
+		{name: "default automatic", global: C.DefaultHealthCheckConcurrency, concurrent: 6, automatic: true},
+		{name: "inherit", global: 3, concurrent: 3},
+		{name: "override", global: 3, override: 2, concurrent: 2},
+		{name: "inherit unlimited", global: 0, concurrent: proxyCount},
+		{name: "override to unlimited automatic", global: 3, override: 0, concurrent: proxyCount, automatic: true},
+		{name: "override unlimited", global: 0, override: 2, concurrent: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			started := make(chan struct{}, proxyCount)
+			release := make(chan struct{})
+			defer func() {
+				if release != nil {
+					close(release)
+				}
+			}()
+			var active, maximum atomic.Int32
+			proxyMap := map[string]C.Proxy{"COMPATIBLE": adapter.NewProxy(outbound.NewCompatible())}
+			names := make([]string, 0, proxyCount)
+			for i := 0; i < proxyCount; i++ {
+				name := fmt.Sprintf("proxy-%d", i)
+				names = append(names, name)
+				proxyMap[name] = &urlTestConcurrencyProxy{
+					name: name, started: started, release: release, active: &active, maximum: &maximum,
+				}
+			}
 
-	started := make(chan struct{}, proxyCount)
-	release := make(chan struct{})
-	var active atomic.Int32
-	var maximum atomic.Int32
-	proxies := make([]C.Proxy, 0, proxyCount)
-	for i := 0; i < proxyCount; i++ {
-		proxies = append(proxies, &urlTestConcurrencyProxy{
-			name:    fmt.Sprintf("proxy-%d", i),
-			started: started,
-			release: release,
-			active:  &active,
-			maximum: &maximum,
+			options := map[string]any{"name": "group", "type": "select", "proxies": names}
+			if tc.override != nil {
+				options["health-check-concurrency"] = tc.override
+			}
+			providers := make(map[string]P.ProxyProvider)
+			group, err := ParseProxyGroup(options, proxyMap, providers, nil, nil, tc.global)
+			if err != nil {
+				t.Fatal(err)
+			}
+			type result struct {
+				delays map[string]uint16
+				err    error
+			}
+			done := make(chan result, 1)
+			go func() {
+				if tc.automatic {
+					delays, err := group.(*Selector).urlTest(context.Background(), "https://example.com", nil, time.Minute)
+					done <- result{delays, err}
+					return
+				}
+				delays, err := group.URLTest(context.Background(), "https://example.com", nil)
+				done <- result{delays, err}
+			}()
+
+			deadline := time.NewTimer(time.Second)
+			defer deadline.Stop()
+			for i := 0; i < tc.concurrent; i++ {
+				select {
+				case <-started:
+				case <-deadline.C:
+					t.Fatalf("only %d of %d concurrent URL tests started", i, tc.concurrent)
+				}
+			}
+			if tc.concurrent < proxyCount {
+				select {
+				case <-started:
+					t.Fatalf("started more than %d concurrent URL tests", tc.concurrent)
+				case <-time.After(25 * time.Millisecond):
+				}
+			}
+			close(release)
+			release = nil
+			select {
+			case res := <-done:
+				if res.err != nil || len(res.delays) != proxyCount {
+					t.Fatalf("URLTest returned %d delays, error %v; want %d delays", len(res.delays), res.err, proxyCount)
+				}
+			case <-deadline.C:
+				t.Fatal("URLTest did not finish")
+			}
+			if got := int(maximum.Load()); got != tc.concurrent {
+				t.Errorf("maximum concurrent URL tests = %d, want %d", got, tc.concurrent)
+			}
 		})
-	}
-
-	group := &GroupBase{
-		providerVersions: []uint32{},
-		providerProxies:  proxies,
-	}
-	result := make(chan map[string]uint16, 1)
-	go func() {
-		delays, err := group.URLTest(context.Background(), "https://example.com", nil)
-		if err != nil {
-			t.Errorf("URLTest() error = %v", err)
-		}
-		result <- delays
-	}()
-
-	for i := 0; i < urlTestWorkerCount; i++ {
-		select {
-		case <-started:
-		case <-time.After(time.Second):
-			t.Fatal("worker pool did not start all workers")
-		}
-	}
-	select {
-	case <-started:
-		t.Fatalf("started more than %d concurrent URL tests", urlTestWorkerCount)
-	case <-time.After(50 * time.Millisecond):
-	}
-
-	close(release)
-	delays := <-result
-	if maximum.Load() != urlTestWorkerCount {
-		t.Errorf("maximum concurrent URL tests = %d, want %d", maximum.Load(), urlTestWorkerCount)
-	}
-	if len(delays) != proxyCount {
-		t.Errorf("successful delays = %d, want %d", len(delays), proxyCount)
 	}
 }
 
@@ -119,7 +160,7 @@ func (p *urlTestTimedProxy) URLTest(ctx context.Context, _ string, _ utils.IntRa
 // Worker-pool URLTest must not share one overall deadline across all proxies:
 // with concurrency limited, later waves would inherit a nearly-expired budget.
 func TestGroupBaseURLTestPerProxyTimeoutAllowsQueuedProxies(t *testing.T) {
-	const proxyCount = urlTestWorkerCount + 2
+	const proxyCount = C.DefaultHealthCheckConcurrency + 2
 	const perProxy = 40 * time.Millisecond
 	const budget = 100 * time.Millisecond
 
@@ -154,7 +195,7 @@ func TestGroupBaseURLTestPerProxyTimeoutAllowsQueuedProxies(t *testing.T) {
 }
 
 func TestGroupBaseURLTestPropagatesParentCancel(t *testing.T) {
-	const proxyCount = urlTestWorkerCount + 2
+	const proxyCount = C.DefaultHealthCheckConcurrency + 2
 	const perProxy = time.Second
 
 	var started atomic.Int32
@@ -184,10 +225,10 @@ func TestGroupBaseURLTestPropagatesParentCancel(t *testing.T) {
 
 	// Wait until the first wave is in flight, then abort the request.
 	deadline := time.Now().Add(time.Second)
-	for started.Load() < int32(urlTestWorkerCount) && time.Now().Before(deadline) {
+	for started.Load() < C.DefaultHealthCheckConcurrency && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if started.Load() < int32(urlTestWorkerCount) {
+	if started.Load() < C.DefaultHealthCheckConcurrency {
 		t.Fatal("workers did not start")
 	}
 	cancel()

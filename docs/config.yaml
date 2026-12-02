@@ -27,6 +27,8 @@ find-process-mode: strict
 
 mode: rule
 
+# health-check-concurrency: 6 # 每组、每个 proxy-provider 单轮健康检查的默认并发上限；0 表示不限
+
 #自定义 geodata url
 geox-url:
   geoip: "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat"
@@ -1782,6 +1784,7 @@ proxy-groups:
   # url-test 将按照 url 测试结果使用延迟最低节点
   - name: "auto"
     type: url-test
+    # health-check-concurrency: 3 # 覆盖全局默认值；0 表示不限，组批量测速也使用此上限
     proxies:
       - ss1
       - ss2
@@ -1881,6 +1884,7 @@ proxy-providers:
     health-check:
       enable: true
       interval: 600
+      # concurrency: 3 # 覆盖全局默认值；0 表示不限，手动检查也使用此上限
       # lazy: true
       url: https://cp.cloudflare.com/generate_204
       # expected-status: 204 # 当健康检查返回状态码与期望值不符时，认为节点不可用

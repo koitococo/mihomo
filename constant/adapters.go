@@ -58,11 +58,12 @@ const (
 )
 
 const (
-	DefaultTCPTimeout = dialer.DefaultTCPTimeout
-	DefaultUDPTimeout = dialer.DefaultUDPTimeout
-	DefaultDropTime   = 12 * DefaultTCPTimeout
-	DefaultTLSTimeout = DefaultTCPTimeout
-	DefaultTestURL    = "https://www.gstatic.com/generate_204"
+	DefaultTCPTimeout             = dialer.DefaultTCPTimeout
+	DefaultUDPTimeout             = dialer.DefaultUDPTimeout
+	DefaultDropTime               = 12 * DefaultTCPTimeout
+	DefaultTLSTimeout             = DefaultTCPTimeout
+	DefaultTestURL                = "https://www.gstatic.com/generate_204"
+	DefaultHealthCheckConcurrency = 6
 )
 
 var ErrNotSupport = errors.New("no support")
