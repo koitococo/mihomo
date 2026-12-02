@@ -12,9 +12,7 @@ import (
 	P "github.com/metacubex/mihomo/constant/provider"
 )
 
-var (
-	errVehicleType = errors.New("unsupport vehicle type")
-)
+var errVehicleType = errors.New("unsupport vehicle type")
 
 type healthCheckSchema struct {
 	Enable         bool   `provider:"enable"`
@@ -23,6 +21,7 @@ type healthCheckSchema struct {
 	TestTimeout    int    `provider:"timeout,omitempty"`
 	Lazy           bool   `provider:"lazy,omitempty"`
 	ExpectedStatus string `provider:"expected-status,omitempty"`
+	Concurrency    *int   `provider:"concurrency,omitempty"`
 }
 
 type proxyProviderSchema struct {
@@ -44,7 +43,7 @@ type proxyProviderSchema struct {
 	Header      map[string][]string `provider:"header,omitempty"`
 }
 
-func ParseProxyProvider(name string, mapping map[string]any, tunnel C.Tunnel, topLevelProxyNames map[string]struct{}) (P.ProxyProvider, error) {
+func ParseProxyProvider(name string, mapping map[string]any, tunnel C.Tunnel, topLevelProxyNames map[string]struct{}, defaultConcurrency int) (P.ProxyProvider, error) {
 	decoder := structure.NewDecoder(structure.Option{TagName: "provider", WeaklyTypedInput: true})
 
 	schema := &proxyProviderSchema{
@@ -54,6 +53,14 @@ func ParseProxyProvider(name string, mapping map[string]any, tunnel C.Tunnel, to
 	}
 	if err := decoder.Decode(mapping, schema); err != nil {
 		return nil, err
+	}
+
+	concurrency := defaultConcurrency
+	if schema.HealthCheck.Concurrency != nil {
+		concurrency = *schema.HealthCheck.Concurrency
+		if concurrency < 0 {
+			return nil, errors.New("health-check.concurrency must be non-negative")
+		}
 	}
 
 	expectedStatus, err := utils.NewUnsignedRanges[uint16](schema.HealthCheck.ExpectedStatus)
@@ -68,7 +75,7 @@ func ParseProxyProvider(name string, mapping map[string]any, tunnel C.Tunnel, to
 		}
 		hcInterval = uint(schema.HealthCheck.Interval)
 	}
-	hc := NewHealthCheck([]C.Proxy{}, schema.HealthCheck.URL, uint(schema.HealthCheck.TestTimeout), hcInterval, schema.HealthCheck.Lazy, expectedStatus)
+	hc := NewHealthCheck([]C.Proxy{}, schema.HealthCheck.URL, uint(schema.HealthCheck.TestTimeout), hcInterval, schema.HealthCheck.Lazy, expectedStatus, concurrency)
 
 	parser, err := NewProxiesParser(name, tunnel, topLevelProxyNames, schema.Filter, schema.ExcludeFilter, schema.ExcludeType, schema.DialerProxy, schema.Override, schema.AgeSecretKey)
 	if err != nil {

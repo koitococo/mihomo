@@ -1,12 +1,17 @@
 package provider
 
 import (
+	"context"
+	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/metacubex/mihomo/common/utils"
 	"github.com/metacubex/mihomo/common/yaml"
+	C "github.com/metacubex/mihomo/constant"
 )
 
 func testSocks5Mapping(name string, port int, dialerProxy string) map[string]any {
@@ -153,7 +158,7 @@ func TestNewProxiesParserPublishesCompleteDialerProxyGenerations(t *testing.T) {
 	oldAddr := oldTarget.Addr()
 	newAddr := newTarget.Addr()
 
-	healthCheck := NewHealthCheck(nil, "", 0, 0, false, nil)
+	healthCheck := NewHealthCheck(nil, "", 0, 0, false, nil, C.DefaultHealthCheckConcurrency)
 	t.Cleanup(healthCheck.close)
 	base := &baseProvider{healthCheck: healthCheck}
 	base.setProxies(oldGeneration)
@@ -202,4 +207,122 @@ func TestNewProxiesParserPublishesCompleteDialerProxyGenerations(t *testing.T) {
 	for err := range errs {
 		t.Error(err)
 	}
+}
+
+type gatedHealthCheckProxy struct {
+	C.Proxy
+	started chan<- string
+	release <-chan struct{}
+}
+
+func (p gatedHealthCheckProxy) URLTest(_ context.Context, url string, _ utils.IntRanges[uint16]) (uint16, error) {
+	p.started <- url
+	<-p.release
+	return 1, nil
+}
+
+func TestProviderHealthCheckConcurrency(t *testing.T) {
+	const (
+		defaultURL = "https://example.com/default"
+		extraURL   = "https://example.com/extra"
+		proxies    = 6
+		total      = 2 * proxies
+	)
+	payload := make([]map[string]any, proxies)
+	for i := range payload {
+		payload[i] = testSocks5Mapping(fmt.Sprintf("proxy-%d", i), 1080, "")
+	}
+	for _, tc := range []struct {
+		name      string
+		inherited int
+		override  any
+		want      int
+	}{
+		{name: "default", inherited: C.DefaultHealthCheckConcurrency, want: 6},
+		{name: "inherited", inherited: 3, want: 3},
+		{name: "override", inherited: 3, override: 2, want: 2},
+		{name: "inherited_unlimited", want: total},
+		{name: "override_unlimited", inherited: 3, override: 0, want: total},
+		{name: "limit_unlimited_default", override: 2, want: 2},
+	} {
+		for _, mode := range []string{"manual", "automatic"} {
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				healthCheck := map[string]any{"enable": false, "url": defaultURL}
+				if tc.override != nil {
+					healthCheck["concurrency"] = tc.override
+				}
+				provider, err := ParseProxyProvider("gated", map[string]any{
+					"type":         "inline",
+					"payload":      payload,
+					"health-check": healthCheck,
+				}, nil, nil, tc.inherited)
+				require.NoError(t, err)
+				p := provider.(*InlineProvider)
+				t.Cleanup(func() { require.NoError(t, p.Close()) })
+				p.RegisterHealthCheckTask(extraURL, nil, "", 0)
+
+				started := make(chan string, total)
+				release := make(chan struct{})
+				wrapped := make([]C.Proxy, 0, proxies)
+				for _, proxy := range p.Proxies() {
+					wrapped = append(wrapped, gatedHealthCheckProxy{proxy, started, release})
+				}
+				p.healthCheck.setProxies(wrapped)
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					if mode == "automatic" {
+						p.healthCheck.checkAutomatic()
+					} else {
+						p.HealthCheck()
+					}
+				}()
+				defer func() {
+					close(release)
+					select {
+					case <-done:
+					case <-time.After(5 * time.Second):
+						t.Error("health check did not finish after releasing probes")
+					}
+				}()
+
+				starts := make(map[string]int, 2)
+				deadline := time.NewTimer(5 * time.Second)
+				defer deadline.Stop()
+				awaitProbe := func() {
+					select {
+					case url := <-started:
+						starts[url]++
+					case <-deadline.C:
+						t.Fatal("health check did not start the next probe")
+					}
+				}
+				for i := 0; i < tc.want; i++ {
+					awaitProbe()
+				}
+				if tc.want < total {
+					select {
+					case <-started:
+						t.Fatalf("started more than %d probes while all slots were occupied", tc.want)
+					case <-time.After(50 * time.Millisecond):
+					}
+				}
+				// Release just one slot at a time; extra-URL probes must be able to
+				// use a free slot even while other default-URL probes are blocked.
+				for i := tc.want; i < total; i++ {
+					release <- struct{}{}
+					awaitProbe()
+				}
+				require.Equal(t, map[string]int{defaultURL: proxies, extraURL: proxies}, starts)
+			})
+		}
+	}
+}
+
+func TestParseProxyProviderRejectsNegativeHealthCheckConcurrency(t *testing.T) {
+	_, err := ParseProxyProvider("negative", map[string]any{
+		"type":         "inline",
+		"health-check": map[string]any{"enable": false, "concurrency": -1},
+	}, nil, nil, C.DefaultHealthCheckConcurrency)
+	require.ErrorContains(t, err, "health-check.concurrency must be non-negative")
 }
