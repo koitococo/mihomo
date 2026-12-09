@@ -98,9 +98,14 @@ func (m *Manager) Memory() uint64 {
 }
 
 func (m *Manager) Snapshot() *Snapshot {
-	var connections []*TrackerInfo
+	return m.snapshot(time.Now())
+}
+
+func (m *Manager) snapshot(now time.Time) *Snapshot {
+	var connections []connectionSnapshot
 	m.Range(func(c Tracker) bool {
-		connections = append(connections, c.Info())
+		info := c.Info()
+		connections = append(connections, connectionSnapshot{info, info.outboundHealth(now)})
 		return true
 	})
 	return &Snapshot{
@@ -142,10 +147,10 @@ func (m *Manager) handle() {
 }
 
 type Snapshot struct {
-	DownloadTotal      int64          `json:"downloadTotal"`
-	UploadTotal        int64          `json:"uploadTotal"`
-	ProxyDownloadTotal int64          `json:"proxyDownloadTotal"`
-	ProxyUploadTotal   int64          `json:"proxyUploadTotal"`
-	Connections        []*TrackerInfo `json:"connections"`
-	Memory             uint64         `json:"memory"`
+	DownloadTotal      int64                `json:"downloadTotal"`
+	UploadTotal        int64                `json:"uploadTotal"`
+	ProxyDownloadTotal int64                `json:"proxyDownloadTotal"`
+	ProxyUploadTotal   int64                `json:"proxyUploadTotal"`
+	Connections        []connectionSnapshot `json:"connections"`
+	Memory             uint64               `json:"memory"`
 }

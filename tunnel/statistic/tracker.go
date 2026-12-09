@@ -3,6 +3,7 @@ package statistic
 import (
 	"io"
 	"net"
+	"syscall"
 	"time"
 
 	"github.com/metacubex/mihomo/common/atomic"
@@ -31,6 +32,8 @@ type TrackerInfo struct {
 	ProviderChain C.Chain      `json:"providerChains"`
 	Rule          string       `json:"rule"`
 	RulePayload   string       `json:"rulePayload"`
+
+	outboundWriteStarted atomic.Int64
 }
 
 func shouldCountProxyTraffic(chain C.Chain) bool {
@@ -128,7 +131,15 @@ func (tt *tcpTracker) WriteBuffer(buffer *buf.Buffer) (err error) {
 }
 
 func (tt *tcpTracker) UnwrapWriter() (io.Writer, []N.CountFunc) {
-	return tt.Conn, []N.CountFunc{func(upload int64) {
+	var writer io.Writer = tt.Conn
+	if tt.pushToManager && tt.countProxyTraffic {
+		// Do not hide a raw socket from sing's splice path. Proxy streams
+		// that cannot use that path still keep their buffered writer.
+		if _, raw := N.UnwrapWriter(tt.Conn).(syscall.Conn); !raw {
+			writer = &outboundWriteObserver{conn: tt.Conn, info: tt.TrackerInfo}
+		}
+	}
+	return writer, []N.CountFunc{func(upload int64) {
 		if tt.pushToManager {
 			tt.manager.PushUploaded(upload)
 			if tt.countProxyTraffic {
