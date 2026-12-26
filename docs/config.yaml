@@ -1880,7 +1880,11 @@ proxy-groups:
 
   - name: UseProvider
     type: select
-    filter: "HK|TW" # 正则表达式，过滤 provider1 中节点名包含 HK 或 TW
+    # filter 和 exclude-filter 都接受字符串或正则表达式数组。
+    # filter 数组按顺序逐层筛选：先选出名称含 HK 或 TW 的节点，再从中保留名称含 IPLC 的节点。
+    filter: ["HK|TW", "IPLC"]
+    # filter: "HK|TW" # 也可以只写一个字符串，沿用原有语法
+    # exclude-filter: ["测试", "过期"] # 节点名匹配任一项就排除
     use:
       - provider1
     proxies:

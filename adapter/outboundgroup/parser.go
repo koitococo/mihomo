@@ -35,8 +35,8 @@ type GroupCommonOption struct {
 	EmptyFallback          string   `group:"empty-fallback,omitempty"`
 	Lazy                   bool     `group:"lazy,omitempty"`
 	DisableUDP             bool     `group:"disable-udp,omitempty"`
-	Filter                 string   `group:"filter,omitempty"`
-	ExcludeFilter          string   `group:"exclude-filter,omitempty"`
+	Filter                 any      `group:"filter,omitempty"`
+	ExcludeFilter          any      `group:"exclude-filter,omitempty"`
 	ExcludeType            string   `group:"exclude-type,omitempty"`
 	ExpectedStatus         string   `group:"expected-status,omitempty"`
 	IncludeAll             bool     `group:"include-all,omitempty"`
@@ -44,6 +44,66 @@ type GroupCommonOption struct {
 	IncludeAllProviders    bool     `group:"include-all-providers,omitempty"`
 	Hidden                 bool     `group:"hidden,omitempty"`
 	Icon                   string   `group:"icon,omitempty"`
+}
+
+type groupFilters struct {
+	regs   []*regexp2.Regexp
+	isList bool
+}
+
+func (f groupFilters) matchAll(name string) bool {
+	for _, re := range f.regs {
+		if matched, _ := re.MatchString(name); !matched {
+			return false
+		}
+	}
+	return true
+}
+
+func compileGroupFilters(value any) (groupFilters, error) {
+	var filters groupFilters
+	var patterns []string
+	switch v := value.(type) {
+	case nil:
+		return filters, nil
+	case groupFilters:
+		return v, nil
+	case string:
+		if v != "" {
+			patterns = strings.Split(v, "`")
+		}
+	case []string:
+		filters.isList = true
+		patterns = v
+	case []any:
+		filters.isList = true
+		for i, item := range v {
+			pattern, ok := item.(string)
+			if !ok {
+				return groupFilters{}, fmt.Errorf("item %d must be a string", i)
+			}
+			patterns = append(patterns, pattern)
+		}
+	default:
+		// Preserve the decoder's weak numeric-to-string conversions for scalars.
+		var scalar struct {
+			Pattern string `group:"pattern"`
+		}
+		decoder := structure.NewDecoder(structure.Option{TagName: "group", WeaklyTypedInput: true})
+		if err := decoder.Decode(map[string]any{"pattern": v}, &scalar); err != nil {
+			return groupFilters{}, errors.New("expected a string or a list of strings")
+		}
+		return compileGroupFilters(scalar.Pattern)
+	}
+
+	for i, pattern := range patterns {
+		re, err := regexp2.Compile(pattern, regexp2.None)
+		if err != nil {
+			return groupFilters{}, fmt.Errorf("item %d: %w", i, err)
+		}
+		filters.regs = append(filters.regs, re)
+	}
+	return filters, nil
 }
 
 func ParseProxyGroup(config map[string]any, proxyMap map[string]C.Proxy, providersMap map[string]P.ProxyProvider, AllProxies []string, AllProviders []string, defaultConcurrency int) (ProxyGroup, error) {
@@ -72,6 +132,16 @@ func ParseProxyGroup(config map[string]any, proxyMap map[string]C.Proxy, provide
 	}
 
 	groupName := groupOption.Name
+	filters, err := compileGroupFilters(groupOption.Filter)
+	if err != nil {
+		return nil, fmt.Errorf("%s: filter: %w", groupName, err)
+	}
+	excludes, err := compileGroupFilters(groupOption.ExcludeFilter)
+	if err != nil {
+		return nil, fmt.Errorf("%s: exclude-filter: %w", groupName, err)
+	}
+	groupOption.Filter, groupOption.ExcludeFilter = filters, excludes
+
 	concurrency := *groupOption.HealthCheckConcurrency
 	if concurrency < 0 {
 		return nil, fmt.Errorf("%s: health-check-concurrency must be non-negative", groupName)
@@ -99,21 +169,22 @@ func ParseProxyGroup(config map[string]any, proxyMap map[string]C.Proxy, provide
 		groupOption.Use = AllProviders
 	}
 	if groupOption.IncludeAllProxies {
-		if groupOption.Filter != "" {
-			var filterRegs []*regexp2.Regexp
-			for _, filter := range strings.Split(groupOption.Filter, "`") {
-				filterReg := regexp2.MustCompile(filter, regexp2.None)
-				filterRegs = append(filterRegs, filterReg)
-			}
-			for _, p := range AllProxies {
-				for _, filterReg := range filterRegs {
-					if mat, _ := filterReg.MatchString(p); mat {
-						groupOption.Proxies = append(groupOption.Proxies, p)
-					}
+		if len(filters.regs) == 0 {
+			groupOption.Proxies = append(groupOption.Proxies, AllProxies...)
+		} else if filters.isList {
+			for _, name := range AllProxies {
+				if filters.matchAll(name) {
+					groupOption.Proxies = append(groupOption.Proxies, name)
 				}
 			}
 		} else {
-			groupOption.Proxies = append(groupOption.Proxies, AllProxies...)
+			for _, name := range AllProxies {
+				for _, filter := range filters.regs {
+					if matched, _ := filter.MatchString(name); matched {
+						groupOption.Proxies = append(groupOption.Proxies, name)
+					}
+				}
+			}
 		}
 		if len(groupOption.Proxies) == 0 && len(groupOption.Use) == 0 {
 			groupOption.Proxies = []string{groupOption.EmptyFallback}

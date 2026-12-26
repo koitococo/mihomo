@@ -3,6 +3,7 @@ package outboundgroup
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,6 +14,74 @@ import (
 	C "github.com/metacubex/mihomo/constant"
 	P "github.com/metacubex/mihomo/constant/provider"
 )
+
+type filterTestProvider struct {
+	P.ProxyProvider
+	proxies []C.Proxy
+}
+
+func (p *filterTestProvider) VehicleType() P.VehicleType { return P.File }
+func (p *filterTestProvider) HealthCheckURL() string     { return "" }
+func (p *filterTestProvider) Version() uint32            { return 1 }
+func (p *filterTestProvider) Proxies() []C.Proxy         { return p.proxies }
+func (p *filterTestProvider) Touch()                     {}
+
+func TestParseProxyGroupFilters(t *testing.T) {
+	names := []string{"HK-2", "JP-2", "HK-1", "JP-1", "US", "HK`3"}
+	proxyMap := map[string]C.Proxy{"COMPATIBLE": adapter.NewProxy(outbound.NewCompatible())}
+	pd := &filterTestProvider{}
+	for _, name := range names {
+		proxyMap[name] = adapter.NewProxy(outbound.NewDirectWithOption(outbound.DirectOption{Name: name}))
+		pd.proxies = append(pd.proxies, proxyMap[name])
+	}
+
+	for _, tc := range []struct {
+		name       string
+		filter     any
+		exclude    any
+		explicit   []string
+		want       []string
+		wantForUse []string
+	}{
+		{"intersection in source order", []any{"^HK", "-"}, []any{}, nil, []string{"HK-2", "HK-1"}, nil},
+		{"exclude any", []any{"^(HK|JP)", "-"}, []any{"HK-1", "JP-2"}, nil, []string{"HK-2", "JP-1"}, nil},
+		{"no intersection", []string{"^JP", "^HK"}, []string{}, nil, []string{"COMPATIBLE"}, nil},
+		{"explicit proxies", []string{"^JP", "-2$"}, []string{}, []string{"US"}, []string{"US", "JP-2"}, nil},
+		{"legacy", "^JP`-", "HK-1`JP-1", nil, []string{"HK-2", "JP-2", "JP-2"}, []string{"JP-2", "HK-2"}},
+		{"literal backtick", []string{"^HK`3$", "^HK"}, []string{"^HK`2$"}, nil, []string{"HK`3"}, nil},
+		{"empty", []any{}, []any{}, nil, names, nil},
+	} {
+		for _, source := range []string{"include-all-proxies", "use"} {
+			t.Run(source+"/"+tc.name, func(t *testing.T) {
+				options := map[string]any{"name": "group", "type": "select", "filter": tc.filter, "exclude-filter": tc.exclude}
+				if tc.explicit != nil {
+					options["proxies"] = slices.Clone(tc.explicit)
+				}
+				want := tc.want
+				if source == "use" {
+					options["use"] = []string{"nodes"}
+					if tc.wantForUse != nil {
+						want = tc.wantForUse
+					}
+				} else {
+					options["include-all-proxies"] = true
+				}
+				providers := map[string]P.ProxyProvider{"nodes": pd}
+				group, err := ParseProxyGroup(options, proxyMap, providers, names, nil, C.DefaultHealthCheckConcurrency)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got []string
+				for _, proxy := range group.Proxies() {
+					got = append(got, proxy.Name())
+				}
+				if !slices.Equal(got, want) {
+					t.Fatalf("got %q, want %q", got, want)
+				}
+			})
+		}
+	}
+}
 
 type urlTestConcurrencyProxy struct {
 	C.Proxy

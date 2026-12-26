@@ -25,7 +25,7 @@ type GroupBase struct {
 	*outbound.Base
 	hidden                 bool
 	icon                   string
-	filterRegs             []*regexp2.Regexp
+	filters                groupFilters
 	excludeFilterRegs      []*regexp2.Regexp
 	excludeTypeArray       []string
 	providers              []P.ProxyProvider
@@ -50,8 +50,8 @@ type GroupBaseOption struct {
 	Type                   C.AdapterType
 	Hidden                 bool
 	Icon                   string
-	Filter                 string
-	ExcludeFilter          string
+	Filter                 any
+	ExcludeFilter          any
 	ExcludeType            string
 	TestTimeout            int
 	HealthCheckConcurrency *int
@@ -66,28 +66,23 @@ func NewGroupBase(opt GroupBaseOption) *GroupBase {
 		excludeTypeArray = strings.Split(opt.ExcludeType, "|")
 	}
 
-	var excludeFilterRegs []*regexp2.Regexp
-	if opt.ExcludeFilter != "" {
-		for _, excludeFilter := range strings.Split(opt.ExcludeFilter, "`") {
-			excludeFilterReg := regexp2.MustCompile(excludeFilter, regexp2.None)
-			excludeFilterRegs = append(excludeFilterRegs, excludeFilterReg)
-		}
+	// ParseProxyGroup passes validated filters. Direct callers can still supply
+	// raw patterns, with the same panic on invalid input as MustCompile.
+	filterRegs, err := compileGroupFilters(opt.Filter)
+	if err != nil {
+		panic(err)
 	}
-
-	var filterRegs []*regexp2.Regexp
-	if opt.Filter != "" {
-		for _, filter := range strings.Split(opt.Filter, "`") {
-			filterReg := regexp2.MustCompile(filter, regexp2.None)
-			filterRegs = append(filterRegs, filterReg)
-		}
+	excludeFilterRegs, err := compileGroupFilters(opt.ExcludeFilter)
+	if err != nil {
+		panic(err)
 	}
 
 	gb := &GroupBase{
 		Base:                   outbound.NewBase(outbound.BaseOption{Name: opt.Name, Type: opt.Type}),
 		hidden:                 opt.Hidden,
 		icon:                   opt.Icon,
-		filterRegs:             filterRegs,
-		excludeFilterRegs:      excludeFilterRegs,
+		filters:                filterRegs,
+		excludeFilterRegs:      excludeFilterRegs.regs,
 		excludeTypeArray:       excludeTypeArray,
 		providers:              opt.Providers,
 		failedTesting:          atomic.NewBool(false),
@@ -150,7 +145,7 @@ func (gb *GroupBase) GetProxies(touch bool) []C.Proxy {
 	}
 
 	var proxies []C.Proxy
-	if len(gb.filterRegs) == 0 {
+	if len(gb.filters.regs) == 0 {
 		for _, pd := range gb.providers {
 			proxies = append(proxies, pd.Proxies()...)
 		}
@@ -160,10 +155,18 @@ func (gb *GroupBase) GetProxies(touch bool) []C.Proxy {
 				proxies = append(proxies, pd.Proxies()...)
 				continue
 			}
+			if gb.filters.isList {
+				for _, p := range pd.Proxies() {
+					if gb.filters.matchAll(p.Name()) {
+						proxies = append(proxies, p)
+					}
+				}
+				continue
+			}
 
 			var newProxies []C.Proxy
 			proxiesSet := map[string]struct{}{}
-			for _, filterReg := range gb.filterRegs {
+			for _, filterReg := range gb.filters.regs {
 				for _, p := range pd.Proxies() {
 					name := p.Name()
 					if mat, _ := filterReg.MatchString(name); mat {
@@ -178,13 +181,13 @@ func (gb *GroupBase) GetProxies(touch bool) []C.Proxy {
 		}
 	}
 
-	// Multiple filers means that proxies are sorted in the order in which the filers appear.
+	// Multiple backtick-separated scalar filters order proxies by pattern.
 	// Although the filter has been performed once in the previous process,
 	// when there are multiple providers, the array needs to be reordered as a whole.
-	if len(gb.providers) > 1 && len(gb.filterRegs) > 1 {
+	if !gb.filters.isList && len(gb.providers) > 1 && len(gb.filters.regs) > 1 {
 		var newProxies []C.Proxy
 		proxiesSet := map[string]struct{}{}
-		for _, filterReg := range gb.filterRegs {
+		for _, filterReg := range gb.filters.regs {
 			for _, p := range proxies {
 				name := p.Name()
 				if mat, _ := filterReg.MatchString(name); mat {
